@@ -1,0 +1,27 @@
+[project]
+name = "clod"
+version = "0.1.0"
+description = "ComfyUI custom nodes for CLōD video (Seedance 2.5/2.6, Kling 4.0, MiniMax H3, Veo 3.1) and image (FLUX.2, Seedream 5.5, GPT Image 2.6, Nano Banana) generation APIs."
+license = { file = "LICENSE" }
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = [
+    "requests>=2.28.0",
+    "pillow>=9.0.0",
+    "numpy>=1.24.0",
+]
+classifiers = [
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+]
+
+[project.urls]
+Repository = "https://github.com/lod-io/comfyui-clod"
+Documentation = "https://clod.io/docs"
+"Bug Tracker" = "https://github.com/lod-io/comfyui-clod/issues"
+
+[tool.comfy]
+PublisherId = "lod-io"
+DisplayName = "CLōD Video & Image Nodes"
+requires-comfyui = ">=0.3.0"
