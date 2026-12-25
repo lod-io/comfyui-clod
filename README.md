@@ -51,6 +51,14 @@ export CLOD_API_KEY="your-clod-api-key"
 ```
 Or paste it directly into the optional `api_key` input on either node.
 
+## Security
+
+- **API key destination:** the API key (`CLOD_API_KEY` or the `api_key` input) is only ever sent to HTTPS URLs on `clod.io` or a subdomain of `clod.io` (for example `https://api.clod.io/v1`). The optional `base_url` input is checked against that allowlist, and `http://`, embedded credentials, IP addresses, localhost, and other hosts are rejected before any request is made.
+- **Operator override:** set `CLOD_BASE_URL` (or `CLOD_API_BASE_URL`) to use a different CLōD API root. It is used when `base_url` is left at its default, and it must also be an HTTPS `clod.io` URL.
+- **Downloads:** image URLs and video `download_url`s are fetched only from HTTPS `clod.io` / `*.clod.io` hosts, and every redirect is checked against the same allowlist. If a completed video job has no `download_url`, or one that is not on a CLōD host, the node downloads the MP4 from the authenticated `GET /v1/videos/{id}/content` endpoint instead.
+- **Output folder:** `output_dir` on **CLōD Video Generate** must stay inside ComfyUI's output directory. Use an empty value for the output directory itself, or a relative subfolder such as `clod`. Absolute paths, `..` traversal, and symlinks that point outside the output directory are rejected, and the MP4 is never written through a symlink.
+- **Errors:** API errors report the HTTP status and, when present, a short error `code`; raw response bodies are not included in error messages.
+
 ## Development & Tests
 
 ```bash

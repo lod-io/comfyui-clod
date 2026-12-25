@@ -12,9 +12,9 @@ import numpy as np
 from PIL import Image
 
 try:
-    from .clod_client import DEFAULT_BASE_URL, ClodClient
+    from .clod_client import DEFAULT_BASE_URL, ClodClient, resolve_base_url
 except ImportError:
-    from clod_client import DEFAULT_BASE_URL, ClodClient
+    from clod_client import DEFAULT_BASE_URL, ClodClient, resolve_base_url
 
 try:
     import torch
@@ -94,15 +94,82 @@ def _comfy_image_to_data_uri(image_tensor: Any) -> str:
     return f"data:image/png;base64,{b64}"
 
 
+def _output_root() -> str:
+    """ComfyUI's output directory, or a fallback for standalone runs / unit tests."""
+    if folder_paths is not None and hasattr(folder_paths, "get_output_directory"):
+        return os.path.abspath(folder_paths.get_output_directory())
+    return os.path.abspath(os.path.join(tempfile.gettempdir(), "comfyui_clod"))
+
+
+def _is_within(root_real: str, path: str) -> bool:
+    """True if ``path`` resolves (following symlinks) to ``root_real`` or inside it."""
+    resolved = os.path.realpath(path)
+    try:
+        return os.path.commonpath([root_real, resolved]) == root_real
+    except ValueError:  # different drives (Windows)
+        return False
+
+
 def _resolve_output_dir(output_dir: str) -> str:
-    if output_dir and output_dir.strip():
-        target = output_dir.strip()
-    elif folder_paths is not None and hasattr(folder_paths, "get_output_directory"):
-        target = folder_paths.get_output_directory()
+    """Resolve ``output_dir`` and keep it strictly inside ComfyUI's output directory.
+
+    Empty means the output directory itself. Relative values are resolved against
+    it; absolute values are accepted only if they point inside it. ``..``
+    traversal and symlinks that resolve outside are rejected with ValueError
+    before any directory is created.
+    """
+    root = _output_root()
+    value = (output_dir or "").strip()
+    if "\x00" in value:
+        raise ValueError("output_dir must not contain NUL characters.")
+    if not value:
+        target = root
+    elif os.path.isabs(value):
+        target = os.path.normpath(value)
     else:
-        target = os.path.join(tempfile.gettempdir(), "comfyui_clod")
+        target = os.path.normpath(os.path.join(root, value))
+
+    root_real = os.path.realpath(root)
+    if not _is_within(root_real, target):
+        raise ValueError(
+            f"output_dir must stay inside the ComfyUI output directory ({root}); got {output_dir!r}."
+        )
+
+    os.makedirs(root, exist_ok=True)
     os.makedirs(target, exist_ok=True)
+    # Re-check after creation in case a path component was swapped for a symlink.
+    if not _is_within(os.path.realpath(root), target):
+        raise ValueError(
+            f"output_dir must stay inside the ComfyUI output directory ({root}); got {output_dir!r}."
+        )
     return target
+
+
+def _output_file_path(target_dir: str, filename: str) -> str:
+    """Return the path for ``filename`` inside ``target_dir``, rejecting escapes and symlinks."""
+    if os.path.basename(filename) != filename or filename in ("", ".", ".."):
+        raise ValueError(f"Invalid output filename: {filename!r}")
+    path = os.path.join(target_dir, filename)
+    root_real = os.path.realpath(_output_root())
+    if os.path.islink(path):
+        raise ValueError(f"Refusing to write through a symlink: {path}")
+    if not _is_within(root_real, target_dir) or not _is_within(root_real, path):
+        raise ValueError(f"Output file must stay inside the ComfyUI output directory ({root_real}).")
+    return path
+
+
+def _write_output_file(path: str, data: bytes) -> None:
+    """Write ``data`` to ``path`` without following a symlink at the final component."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags, 0o644)
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
+
+
+def _make_client(api_key: str, base_url: str) -> ClodClient:
+    """Build a client after validating base_url, so the API key is only ever sent to CLōD hosts."""
+    checked = resolve_base_url(base_url)
+    return ClodClient(api_key=api_key, base_url=checked)
 
 
 class ClodImageGenerate:
@@ -133,7 +200,13 @@ class ClodImageGenerate:
                 "seed": ("INT", {"default": -1, "min": -1, "max": 2147483647}),
                 "custom_model": ("STRING", {"default": ""}),
                 "api_key": ("STRING", {"default": ""}),
-                "base_url": ("STRING", {"default": DEFAULT_BASE_URL}),
+                "base_url": (
+                    "STRING",
+                    {
+                        "default": DEFAULT_BASE_URL,
+                        "tooltip": "HTTPS URL on clod.io or *.clod.io only. Leave default to use CLOD_BASE_URL.",
+                    },
+                ),
             },
         }
 
@@ -150,7 +223,7 @@ class ClodImageGenerate:
         base_url: str = DEFAULT_BASE_URL,
         client: Optional[ClodClient] = None,
     ) -> Tuple[Any, str]:
-        clod = client or ClodClient(api_key=api_key, base_url=base_url)
+        clod = client or _make_client(api_key, base_url)
         selected_model = custom_model.strip() or model
 
         payload: Dict[str, Any] = {
@@ -177,6 +250,7 @@ class ClodImageGenerate:
         if item.get("b64_json"):
             img_bytes = base64.b64decode(item["b64_json"])
         elif item.get("url"):
+            # download_bytes refuses any URL that is not HTTPS on clod.io / *.clod.io.
             img_bytes = clod.download_bytes(item["url"], authenticated=False)
         else:
             raise RuntimeError("CLōD image response contained neither b64_json nor url.")
@@ -221,8 +295,20 @@ class ClodVideoGenerate:
                 "seed": ("INT", {"default": -1, "min": -1, "max": 2147483647}),
                 "custom_model": ("STRING", {"default": ""}),
                 "api_key": ("STRING", {"default": ""}),
-                "base_url": ("STRING", {"default": DEFAULT_BASE_URL}),
-                "output_dir": ("STRING", {"default": ""}),
+                "base_url": (
+                    "STRING",
+                    {
+                        "default": DEFAULT_BASE_URL,
+                        "tooltip": "HTTPS URL on clod.io or *.clod.io only. Leave default to use CLOD_BASE_URL.",
+                    },
+                ),
+                "output_dir": (
+                    "STRING",
+                    {
+                        "default": "",
+                        "tooltip": "Subfolder inside the ComfyUI output directory. Paths outside it are rejected.",
+                    },
+                ),
                 "poll_interval": ("FLOAT", {"default": 5.0, "min": 1.0, "max": 60.0}),
                 "timeout_seconds": ("INT", {"default": 600, "min": 30, "max": 3600}),
             },
@@ -249,7 +335,9 @@ class ClodVideoGenerate:
         timeout_seconds: int = 600,
         client: Optional[ClodClient] = None,
     ) -> Tuple[str, str, str]:
-        clod = client or ClodClient(api_key=api_key, base_url=base_url)
+        # Validate the destination before any network call or directory creation.
+        target_dir = _resolve_output_dir(output_dir)
+        clod = client or _make_client(api_key, base_url)
         selected_model = custom_model.strip() or model
 
         payload: Dict[str, Any] = {
@@ -287,11 +375,9 @@ class ClodVideoGenerate:
             )
 
         mp4_bytes = clod.download_video_content(finished)
-        target_dir = _resolve_output_dir(output_dir)
-        safe_id = "".join(c if c.isalnum() or c in "-_" else "_" for c in job_id)
-        video_path = os.path.join(target_dir, f"clod_{safe_id}.mp4")
-        with open(video_path, "wb") as f:
-            f.write(mp4_bytes)
+        safe_id = "".join(c if c.isalnum() or c in "-_" else "_" for c in str(job_id))
+        video_path = _output_file_path(target_dir, f"clod_{safe_id}.mp4")
+        _write_output_file(video_path, mp4_bytes)
 
         download_url = finished.get("download_url") or f"{clod.base_url}/videos/{job_id}/content"
         return (video_path, download_url, job_id)

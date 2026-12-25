@@ -5,11 +5,13 @@ from __future__ import annotations
 import base64
 import io
 import os
+from types import SimpleNamespace
 import tomllib
 from pathlib import Path
 from unittest.mock import MagicMock
 
 import numpy as np
+import nodes
 import pytest
 from PIL import Image
 
@@ -136,7 +138,9 @@ def test_image_generate_url_fallback():
     assert session.post.call_args.kwargs["json"]["aspect_ratio"] == "16:9"
 
 
-def test_video_generate_t2v_and_i2v(tmp_path):
+def test_video_generate_t2v_and_i2v(tmp_path, monkeypatch):
+    # output_dir must live inside ComfyUI's output directory.
+    monkeypatch.setattr(nodes, "folder_paths", SimpleNamespace(get_output_directory=lambda: str(tmp_path)))
     session = MagicMock()
     session.post.return_value = _mock_response(
         200,
